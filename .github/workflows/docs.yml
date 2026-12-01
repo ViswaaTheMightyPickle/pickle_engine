@@ -1,0 +1,31 @@
+name: Build docs
+
+on:
+  push:
+    paths:
+      - "docs/**.tex"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**.tex"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: wtfjoke/setup-tectonic@5e1ba6e10229bd876c6594189bdab1a62b9d0b1c # v4.0.6
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compile handoff
+        run: tectonic docs/handoff.tex
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: handoff-pdf
+          path: docs/handoff.pdf
+          if-no-files-found: error

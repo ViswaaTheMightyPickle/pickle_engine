@@ -1,0 +1,549 @@
+\documentclass[10pt,a4paper]{report}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=20mm,headheight=15pt]{geometry}
+\usepackage{textcomp,microtype,parskip,booktabs,tabularx,array,longtable,enumitem,xcolor,hyperref,fancyhdr,listings}
+\definecolor{ink}{HTML}{1E293B}
+\definecolor{accent}{HTML}{205A81}
+\definecolor{pale}{HTML}{EFF5F9}
+\definecolor{rule}{HTML}{CBD5E1}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\setlist[itemize]{leftmargin=*,itemsep=1pt,topsep=3pt}
+\setlist[enumerate]{leftmargin=*,itemsep=1pt,topsep=3pt}
+\hypersetup{colorlinks=true,linkcolor=accent,urlcolor=accent,pdftitle={Pick(le)Engine Coding Handoff v0.5}}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{ink} Pick(le)Engine | Coding handoff}
+\fancyhead[R]{\small v0.5}
+\fancyfoot[C]{\thepage}\renewcommand{\headrulewidth}{0.3pt}
+\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,breakatwhitespace=false,frame=single,rulecolor=\color{rule},backgroundcolor=\color{pale},columns=fullflexible,showstringspaces=false,keepspaces=true,upquote=true,tabsize=4}
+\setcounter{tocdepth}{1}
+\emergencystretch=2em
+\begin{document}
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+\centering\vspace*{3cm}
+{\color{accent}\rule{\linewidth}{1.4pt}}\\[8mm]
+{\Huge\bfseries Pick(le)Engine}\\[4mm]
+{\Large Coding Handoff}\\[4mm]
+{\large Current state, shared Rust interfaces, remaining tasks, tutorials}\\[12mm]
+\begin{tabular}{rl}
+Date & 1 December 2026\\
+Code snapshot & \texttt{main} at commit \texttt{19a5289}\\
+Dev 1 & ViswaaTheMightyPickle (core world, editor backend, integration)\\
+Dev 2 & Lainer2 (physics adapter)\\
+Dev 3 & Botonovoin (assets and editor UI)\\
+Status & MVP in progress; integrated demo not yet working
+\end{tabular}
+\vfill
+\fbox{\parbox{0.9\linewidth}{\textbf{Important:} This document describes the repository as it stands. The sand simulation works and is tested. PNG import, rigid-body spawning, terrain collision and the integrated demo are not finished. The original P0 target of 13 November 2026 has passed. Long-term requirements from the previous specification remain unchanged.}}
+\vfill
+{\color{accent}\rule{\linewidth}{1.4pt}}
+\end{titlepage}
+\hypersetup{pageanchor=true}
+{\setlength{\parskip}{0pt}\linespread{0.95}\selectfont\tableofcontents}\clearpage
+
+\chapter{Where the project stands}
+\section{Status by area}
+\begin{tabularx}{\linewidth}{@{}p{33mm}p{23mm}Y@{}}\toprule
+Area & State & Detail\\\midrule
+World core & Working & Sparse chunks, active-chunk tracking, sand falling and diagonal sliding, snapshots.\\
+Physics & Scaffold & The Rapier pipeline steps. A test drops a hand-built box onto a floor. \texttt{spawn} creates no Rapier body.\\
+Asset import & Interface only & \texttt{import\_object} always returns an error.\\
+Collision importer & Started & Image to binary mask is written but not called. Contour extraction and triangulation files are empty.\\
+Viewport & Basic & Draws sand and stone; paints both with the mouse; Play/Pause and Reset. No rigid objects.\\
+Editor backend & Started & \texttt{Inspectable} and \texttt{GameObject} exist in core. There is no \texttt{EditorBackend} trait yet.\\
+Integration & Not working & No imported object can be placed, simulated or rendered.\\
+\bottomrule\end{tabularx}
+
+\section{Build and test results}
+Checked on 1 December 2026 on macOS with \texttt{rustc} 1.100.0. Linux and Windows were not checked, and the application window was not launched for this review; editor behaviour described here comes from the source.
+
+\begin{tabularx}{\linewidth}{@{}p{70mm}Y@{}}\toprule
+Command & Result\\\midrule
+\texttt{cargo check --workspace} & Passes, with warnings.\\
+\texttt{cargo test --workspace} & Passes: 12 core tests and 1 physics test. The other two crates have no tests.\\
+\texttt{cargo fmt --all -- --check} & \textbf{Fails}: differences in three collision-importer files and \texttt{engine\_physics/src/tests.rs}.\\
+\texttt{cargo clippy --workspace --all-targets -- -D warnings} & \textbf{Fails}: 10 unused-code errors in \texttt{engine\_app}, all from the collision importer, which nothing calls yet.\\
+\bottomrule\end{tabularx}
+
+Cargo also reports two unused dependencies: \texttt{engine\_assets} in \texttt{engine\_app}, and \texttt{image} in \texttt{engine\_assets}.
+
+\section{Known mismatches to resolve}
+These are places where the code differs from the shared contract or from the 15 October plan.
+\begin{enumerate}
+\item \textbf{Gravity points the wrong way.} The contract says +Y is down, but \texttt{PhysicsWorld::step} uses gravity \texttt{(0.0, -9.81)}. The headless test also assumes +Y is up: floor at \(y=-1\), box starting at \(y=5\). The box comes to rest at \(y \approx 0.100\), so Rapier collision works, but with world coordinates this gravity would move objects up the screen. Change gravity and the test together. (Lainer2)
+\item \textbf{The physics test is weak.} It only asserts that the final \(y\) is greater than \(-1\), which a box that never moved would also pass. Assert the resting height with a tolerance. (Lainer2)
+\item \textbf{\texttt{step} ignores its argument.} \texttt{\_dt\_seconds} is unused; the time step comes from \texttt{IntegrationParameters}, set to \texttt{STEP\_SECONDS}. (Lainer2)
+\item \textbf{Two importer locations.} The contract puts image import in \texttt{engine\_assets}, but the collision importer lives in \texttt{engine\_app}. Decide where it belongs before building on it. (Team)
+\item \textbf{Transparent pixels can become solid.} \texttt{load\_collision\_mask} converts to grayscale, which drops alpha, then treats dark pixels as solid. A transparent black pixel is therefore solid. It also resizes with a smoothing filter and accepts a threshold, while the contract asks for strict black/white masks. (Botonovoin and team)
+\item \textbf{Unpinned image dependency.} \texttt{engine\_app} declares \texttt{image = "0.25"} with default features instead of using the pinned, PNG-only workspace entry. (Botonovoin)
+\item \textbf{Core has an external dependency.} \texttt{engine\_core} now depends on \texttt{rand} to choose a side when sand can slide both ways. The old rule was zero external crates. Because the choice is unseeded, two runs can differ, which matters for a reproducible demo. (ViswaaTheMightyPickle)
+\item \textbf{No fixed-step scheduling.} The app steps once per UI update, and the mouse brush calls \texttt{World::set} directly instead of queueing a \texttt{SceneCommand}. (Botonovoin and ViswaaTheMightyPickle)
+\item \textbf{Limited sand area.} Sand only moves \emph{into} cells with \(x\) and \(y\) from 0 to 255. Cells can still be written outside that area, including at negative coordinates.
+\end{enumerate}
+
+\chapter{MVP scope}
+\section{Target demonstration}
+One native application window, using an imported single-frame sprite and its two masks. The developer places the object into a small scene; on Play, it falls and collides with simple terrain. A separate granular material runs on a chunked grid and can cross a chunk boundary. Basic controls can pause/reset the scene. All subsystems belong to the same executable.
+
+\textbf{Mandatory P0:} window, validated PNG masks, one placed rigid body that falls, a \(16 \times 16\)-cell chunk grid with powder movement, and a reproducible integrated demo. Basic rendering may use egui rectangles or image textures rather than a custom rendering pipeline.
+
+\textbf{Conditional P1:} eraser hides object material pixels and regenerates collision geometry. \textbf{Conditional P2:} split disconnected pieces into separate rigid bodies.
+
+\section{Effect of the missed milestone}
+The 15 October plan set a rule: if the first falling masked object was not working by 4 November, stop P1 and P2 work. It is still not working, so P1 and P2 remain deferred until P0 is complete. The complex structural fracture model is also out of scope.
+
+\section{Explicit non-goals for the MVP}
+No chemistry, temperature, gases/liquids, visual scripting, save/load, production chunk streaming, stress solvers, animated sprites, runtime scaling, editor hierarchy, or physical powder-to-rigid coupling. The latter means powder and rigid objects can coexist and render in the world without interacting physically during P0.
+
+The editor backend now has a \texttt{GameObject} type and an inspector foundation. These do not add a scene hierarchy to the MVP.
+
+\chapter{Project organization and libraries}
+\section{Dependency direction}
+Four Rust crates live in one Cargo workspace. Dependencies flow toward \texttt{engine\_core}:
+\begin{itemize}
+\item \texttt{engine\_core} (ViswaaTheMightyPickle): shared types, material IDs, chunks, cell operations, \texttt{GameObject}, inspector traits. Depends on \texttt{rand}.
+\item \texttt{engine\_physics} (Lainer2): depends on core and \texttt{rapier2d}; keeps Rapier data private.
+\item \texttt{engine\_assets} (Botonovoin): depends on core and declares \texttt{image}; will output validated \texttt{ImportedObject} data.
+\item \texttt{engine\_app} (Botonovoin and joint integration): depends on the other three, \texttt{eframe} and \texttt{image}; owns the window, simulation loop and, for now, the collision importer.
+\end{itemize}
+The core must never import egui, Rapier, or PNG-decoder types. Neither physics nor assets depends on the editor.
+
+\section{Repository layout}
+\begin{lstlisting}
+Cargo.toml, Cargo.lock, README.md
+docs/                     this handoff (.tex and .pdf)
+crates/
+  engine_core/
+    src/lib.rs            shared types, World, tests
+    src/inspector.rs      Inspectable, FieldValue, InspectableList
+    src/game_object.rs    GameObject
+    examples/benchmark.rs sand stress benchmark
+  engine_physics/
+    src/lib.rs            PhysicsWorld (Rapier adapter)
+    src/tests.rs          headless collision test
+  engine_assets/
+    src/lib.rs            PaletteEntry, import_object (placeholder)
+  engine_app/
+    src/main.rs           eframe window and viewport
+    src/collision_importer/
+      mod.rs
+      collision_importer_config.rs
+      collision_mask_polygons.rs
+      image_processing.rs
+      contour_extraction.rs   (empty)
+      triangulation.rs        (empty)
+\end{lstlisting}
+
+\section{Dependencies (as locked in the repository)}
+\begin{tabularx}{\linewidth}{@{}p{27mm}p{19mm}Y@{}}\toprule
+Crate & Version & Use\\\midrule
+\texttt{rapier2d} & 0.36.1 & Rigid bodies, collisions, timestep\\
+\texttt{eframe} & 0.36.2 & Native window, egui widgets, built-in rendering backend\\
+\texttt{image} & 0.25.10 & Image decoding for masks and sprites\\
+\texttt{rand} & 0.10.3 & Random diagonal direction for sand\\
+Rust std library & Built in & Chunks, tests, vectors, maps and sets\\
+\bottomrule\end{tabularx}
+\texttt{rapier2d}, \texttt{eframe} and \texttt{image} are pinned in the root manifest; \texttt{rand} is declared in \texttt{engine\_core}. \texttt{Cargo.lock} is in version control. \textbf{Optional later:} \texttt{rfd} for native file pickers, \texttt{serde} and \texttt{serde\_json} for project saving, \texttt{thiserror} for diagnostics. Do not add them until needed. Do not build a separate \texttt{wgpu} renderer for the MVP.
+
+\section{Cargo, crates, modules, and assets}
+\begin{itemize}
+\item \texttt{Cargo.toml} adds an \emph{external package dependency}. \texttt{cargo add} is another way to do it, but prefer the pinned workspace entries.
+\item \texttt{use engine\_core::CellPos;} brings a \emph{public Rust item} from another crate into a file's namespace. It does not install a library.
+\item \texttt{mod something;} declares a local source module; it does not download anything.
+\item Importing a \emph{sprite} is application logic: decode image bytes with \texttt{image}, validate masks, and return a type from \texttt{engine\_core}.
+\item \texttt{pub} is necessary when another crate must use a struct or function. Keep implementation internals private.
+\end{itemize}
+
+\section{Install and run}
+Install stable Rust using \url{https://rustup.rs/}, then run from the repository root:
+\begin{lstlisting}
+rustup update stable
+cargo check --workspace
+cargo test --workspace
+cargo run -p engine_app
+
+# Optional sand benchmark
+cargo run --release -p engine_core --example benchmark
+
+# Before committing
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+\end{lstlisting}
+On Fedora, missing system headers can be installed with:
+\begin{lstlisting}
+sudo dnf install gcc gcc-c++ clang-devel pkgconf-pkg-config \
+    libxkbcommon-devel libxcb-devel openssl-devel
+\end{lstlisting}
+On Windows, install the MSVC C++ build tools if rustup asks for them.
+
+To rebuild this document, install \href{https://tectonic-typesetting.github.io/}{Tectonic} and run:
+\begin{lstlisting}
+tectonic docs/handoff.tex
+\end{lstlisting}
+A GitHub Actions workflow also compiles it when the source changes and offers the PDF as a download from the workflow run. It does not update \texttt{docs/handoff.pdf} in the repository, so rebuild and commit that file after editing.
+
+\chapter{Shared contract}
+\section{Coordinates and stable meaning}
+\begin{itemize}
+\item \textbf{+X right, +Y downward} in cell, image, editor and physics coordinates. Physics does not yet follow this (see Chapter 1).
+\item Chunk size: \textbf{16 by 16 cells} (changed from 32). Chunk coordinates can be negative.
+\item Sand movement area: \textbf{16 by 16 chunks}, cells 0 to 255 on each axis.
+\item Row-major data: index is \texttt{y * width + x}.
+\item 16 simulation cells equal \textbf{one metre} in Rapier. A simulation cell is not a screen pixel; the viewport draws each cell 8 egui points wide.
+\item Target fixed step: \texttt{1.0 / 60.0} seconds. The window may redraw at a different rate.
+\item Images and masks have the same dimensions; \texttt{ImportedObject} holds unscaled data. MVP instances may use scale 1.0; fractional scaling remains a later feature. The collision importer's resize option has to be reconciled with this rule.
+\item Rigid-object material cells belong to the rigid object, \emph{not} to world powder chunks at the same time.
+\item The editor requests changes; core and physics apply them at a step boundary. GUI code should not mutate chunk buffers or Rapier body handles directly. The current brush does not follow this yet.
+\end{itemize}
+
+\section{Cross-team data transfers}
+These are the intended hand-offs. Today, the only connected path runs from the world to the viewport, using the \texttt{visible\_cells()} method.
+
+\begin{tabularx}{\linewidth}{@{}p{44mm}p{44mm}Y@{}}\toprule
+Producer & Consumer & Data supplied\\\midrule
+Botonovoin importer & Lainer2 physics & Validated \texttt{ImportedObject}, collision mask, transform\\
+ViswaaTheMightyPickle world & Botonovoin editor & \texttt{VisibleCell} list (world-space integer position and material ID)\\
+Lainer2 physics & Botonovoin editor & \texttt{BodyState} list (stable ID and transform)\\
+Botonovoin editor & ViswaaTheMightyPickle / Lainer2 & \texttt{SceneCommand} values, not raw mutable references\\
+\bottomrule\end{tabularx}
+
+\section{Commands and ownership}
+\texttt{SceneCommand::Place} transfers ownership of an imported object to the application, which retains it for rendering and may pass a borrowed \texttt{\&ImportedObject} to physics. \texttt{SetWorldCell} is handled by the world. \texttt{EraseObjectCell} is handled by the physics object's structural state (P1). \texttt{Reset} recreates the session from its initial demo state. A \texttt{ViewSnapshot} is read-only cloned data for the small MVP scene. \texttt{SceneCommand} and \texttt{ViewSnapshot} are defined but not yet used.
+
+\chapter{Current interfaces}
+The source files are authoritative. These excerpts show the public surface at the snapshot commit; some derives and function bodies are omitted.
+
+\section{Core types}
+\texttt{crates/engine\_core/src/lib.rs}
+\begin{lstlisting}
+pub mod game_object;
+pub mod inspector;
+
+pub const CHUNK_SIZE: i32 = 16;
+pub const WORLD_SIZE_CHUNKS: i32 = 16;
+pub const CELLS_PER_METER: f32 = 16.0;
+pub const STEP_SECONDS: f32 = 1.0 / 60.0;
+pub const WORLD_SIZE: i32 = 255;
+
+pub struct CellPos { pub x: i32, pub y: i32 }
+pub struct PhysicsPos { pub x: f32, pub y: f32 }
+pub struct ChunkPos { pub x: i32, pub y: i32 }
+
+pub struct MaterialId(pub u16);   // EMPTY = 0, STONE = 1, SAND = 2
+pub struct ObjectId(pub u64);
+
+pub struct Transform { pub x_cells: f32, pub y_cells: f32, pub angle_rad: f32 }
+
+// Arrays are row-major; y increases down the image/screen.
+pub struct ImportedObject {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<[u8; 4]>,
+    pub materials: Vec<MaterialId>,
+    pub collision: Vec<bool>,
+}
+
+pub struct BodyState { pub id: ObjectId, pub transform: Transform }
+pub struct VisibleCell { pub pos: CellPos, pub material: MaterialId }
+pub struct ViewSnapshot { pub cells: Vec<VisibleCell>, pub bodies: Vec<BodyState> }
+
+pub enum SceneCommand {
+    Place { object: ImportedObject, at: Transform },
+    EraseObjectCell { id: ObjectId, local_x: u32, local_y: u32 },
+    SetWorldCell { at: CellPos, material: MaterialId },
+    Reset,
+}
+
+pub fn chunk_of(pos: CellPos) -> ChunkPos;
+
+impl CellPos {
+    pub fn to_physics_coordinates(self) -> PhysicsPos;  // cell corner, metres
+    pub fn to_physics_center(self) -> PhysicsPos;       // cell centre, metres
+}
+impl PhysicsPos {
+    pub fn to_cell_coordinates(self) -> CellPos;        // floors
+}
+\end{lstlisting}
+
+\section{World}
+\begin{lstlisting}
+pub struct CellState { pub move_state: [bool; 3] }  // down-left, down, down-right
+
+impl World {
+    pub fn new() -> Self;
+    pub fn get(&self, pos: CellPos) -> MaterialId;
+    pub fn set(&mut self, pos: CellPos, mat: MaterialId);
+    pub fn step(&mut self);
+    pub fn is_in_world_boundaries(&self, pos: CellPos) -> bool;
+    pub fn is_solid(&self, pos: CellPos) -> bool;       // stone only
+    pub fn solid_cells_in_region(&self, min: CellPos, max: CellPos) -> Vec<CellPos>;
+    pub fn check_cell_validity(&self, pos: CellPos) -> CellState;
+    pub fn move_sand(&mut self, cell: VisibleCell, cell_state: CellState)
+        -> Option<CellPos>;
+    pub fn visible_cells(&self) -> Vec<VisibleCell>;    // all non-empty cells
+    pub fn sand_cells(&self) -> Vec<VisibleCell>;       // active chunks only
+}
+\end{lstlisting}
+
+\subsection*{How a world step works}
+\begin{enumerate}
+\item Chunks are stored sparsely in a \texttt{BTreeMap}. A second set records active chunks.
+\item Changing a cell with \texttt{set} activates every chunk touched by the \(3 \times 3\) area around it. This wakes settled sand when its support is removed, even across a chunk edge.
+\item \texttt{step} collects sand from active chunks, processes the lowest cells first, and stops a grain from moving twice in one step.
+\item A grain moves down if it can. Otherwise it moves diagonally, choosing at random when both sides are open. Stone beside the grain blocks the diagonal on that side.
+\item Chunks that become completely empty are removed.
+\end{enumerate}
+Note that \texttt{sand\_cells} does not return all sand: settled sand in inactive chunks is left out. Use \texttt{visible\_cells} to count or draw.
+
+\section{Inspector and game objects}
+\texttt{crates/engine\_core/src/inspector.rs} and \texttt{game\_object.rs}
+\begin{lstlisting}
+pub enum FieldValue<'a> {
+    F32(&'a mut f32),
+    I32(&'a mut i32),
+    Bool(&'a mut bool),
+    ObjectReference(&'a mut Option<ObjectId>),
+    Vector2(&'a mut [f32; 2]),
+    Vector3(&'a mut [f32; 3]),
+    Slider { current: &'a mut f32, range: &'a mut [f32; 2] },
+    Text(&'a mut String),
+    Enum { selected: &'a mut usize, options: &'static [&'static str] },
+    List(&'a mut dyn InspectableList),
+}
+
+pub struct Field<'a> { pub name: &'static str, pub value: FieldValue<'a> }
+
+pub trait Inspectable {
+    fn type_name(&self) -> &'static str;
+    fn fields(&mut self) -> Vec<Field<'_>>;
+}
+
+pub trait AsFieldValue {
+    fn as_field_value(&mut self) -> FieldValue<'_>;
+}
+
+pub trait InspectableList {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool;
+    fn item_mut(&mut self, index: usize) -> Option<FieldValue<'_>>;
+    fn add(&mut self);
+    fn remove(&mut self, index: usize);
+}
+
+pub struct GameObject {
+    pub id: ObjectId,
+    pub name: String,
+    pub components: Vec<Box<dyn Inspectable>>,
+}
+
+impl GameObject {
+    pub fn new(id: ObjectId, name: &str) -> Self;  // starts with a Transform
+}
+\end{lstlisting}
+\texttt{AsFieldValue} is implemented for \texttt{f32}, \texttt{i32}, \texttt{bool} and \texttt{String}. \texttt{InspectableList} is implemented for a \texttt{Vec} of any such type that also has a default value. \texttt{Transform} implements \texttt{Inspectable}.
+
+\section{Physics adapter}
+\texttt{crates/engine\_physics/src/lib.rs}
+\begin{lstlisting}
+impl PhysicsWorld {
+    pub fn new() -> Self;
+    // Assigns an ObjectId and stores a BodyState; no Rapier body yet.
+    pub fn spawn(&mut self, asset: &ImportedObject, at: Transform) -> ObjectId;
+    // Steps Rapier; stored BodyStates are not updated.
+    pub fn step(&mut self, dt_seconds: f32);
+    // Always returns an error.
+    pub fn erase(&mut self, id: ObjectId, local_x: u32, local_y: u32)
+        -> Result<(), String>;
+    pub fn body_states(&self) -> Vec<BodyState>;
+}
+\end{lstlisting}
+
+\section{Asset importer}
+\texttt{crates/engine\_assets/src/lib.rs}
+\begin{lstlisting}
+pub struct PaletteEntry { pub rgba: [u8; 4], pub material: MaterialId }
+
+// Placeholder: always returns an error.
+pub fn import_object(
+    sprite: &Path,
+    action_mask: &Path,
+    collision_mask: &Path,
+    palette: &[PaletteEntry],
+) -> Result<ImportedObject, String>;
+\end{lstlisting}
+
+\section{Collision importer}
+\texttt{crates/engine\_app/src/collision\_importer/}
+\begin{lstlisting}
+pub enum ResolutionMode {
+    Dimensions { width: u16, height: u16 },
+    Scale { scale: f32 },
+}
+
+pub struct CollisionImporterConfig {
+    pub resolution_mode: ResolutionMode,
+    pub detail_level: f32,   // higher = more boundary detail; not used yet
+    pub threshold: f32,      // 0.0 to 1.0; at or below is solid
+}
+
+pub struct BinaryMask { pub width: u16, pub height: u16, pub pixels: Vec<bool> }
+
+pub fn load_collision_mask(
+    path: impl AsRef<Path>,
+    config: &CollisionImporterConfig,
+) -> Result<BinaryMask, ImageProcessingError>;
+
+pub struct Point { pub x: f32, pub y: f32 }
+pub struct Triangle { pub a: Point, pub b: Point, pub c: Point }
+pub struct CollisionMaskPolygons {
+    pub triangles: Vec<Triangle>,
+    pub intersection_points: Vec<Point>,
+}
+\end{lstlisting}
+The intended pipeline is image, binary mask, contour extraction, then triangulation. The final output type is \texttt{CollisionMaskPolygons}. Only the step from image to binary mask is written.
+
+\chapter{Dev 1: ViswaaTheMightyPickle --- world core and editor backend}
+\section{Own these files}
+\texttt{crates/engine\_core/}, and the planned \texttt{crates/engine\_app/src/editor/} backend. No physics, egui or image types in core.
+
+\section{Done}
+\begin{itemize}
+\item Negative chunk addressing with \texttt{div\_euclid} and \texttt{rem\_euclid}.
+\item Sparse chunk storage with active-chunk tracking.
+\item Sand movement with tests for chunk crossings, conservation, blocked and woken sand, one move per step, and no diagonal movement past stone walls.
+\item Snapshot and solid-cell region queries.
+\item Cell-to-physics coordinate conversion (not yet covered by tests).
+\item Inspector field types, \texttt{Inspectable} for \texttt{Transform}, and \texttt{GameObject}.
+\end{itemize}
+
+\section{Next tasks}
+\begin{enumerate}
+\item Add \texttt{engine\_app/src/editor/} with an \texttt{EditorBackend} trait and stub implementations. Stubs should return safely rather than use \texttt{todo!()}.
+\item Connect the backend to \texttt{main.rs}, add a test, and hand over to Botonovoin for the inspector UI.
+\item Decide whether sand should move at negative coordinates, or document the \(0\)--\(255\) area as final for the MVP.
+\item Make sand reproducible for the demo, for example with a seeded or deterministic side choice.
+\item Add tests for the coordinate conversions.
+\end{enumerate}
+\textbf{Exit condition:} the UI can build its inspector against the backend without reaching into world or physics internals.
+
+\textbf{Reference:} \url{https://doc.rust-lang.org/std/collections/struct.BTreeMap.html}. \textbf{Video:} \href{https://www.youtube.com/watch?v=L4u7Zy_b868}{The Coding Train --- Falling Sand} (JavaScript, not Rust).
+
+\chapter{Dev 2: Lainer2 --- Rapier adapter}
+\section{Own these files}
+\texttt{crates/engine\_physics/} (Rapier data stays private). Avoid changing \texttt{engine\_core} without reviewing the interface with ViswaaTheMightyPickle.
+
+\section{Done}
+\begin{itemize}
+\item \texttt{PhysicsWorld} holds the Rapier sets and pipeline, with a 60 Hz time step.
+\item \texttt{PhysicsWorld::step} steps the pipeline.
+\item Stable \texttt{ObjectId} allocation.
+\item A headless test in which a box collides with a floor.
+\end{itemize}
+
+\section{Next tasks}
+\begin{enumerate}
+\item Make gravity positive in Y, update the test to match, and assert the resting height.
+\item Make \texttt{spawn} create a dynamic body and collider for one rectangle fixture. Keep a private map from \texttt{ObjectId} to Rapier handles.
+\item Update stored transforms after each step, converting metres back to cells.
+\item Add static terrain: one fixed rectangle is enough for P0. Core's \texttt{solid\_cells\_in\_region} is available for later terrain generation.
+\item Convert the collision mask to collider geometry. Simple rectangles are acceptable for the first fixture.
+\item Either use \texttt{dt\_seconds} or remove the parameter.
+\item Test through the public API: a spawned crate falls and stops, and \texttt{body\_states()} reports it.
+\end{enumerate}
+\textbf{Exit condition:} a headless test using \texttt{spawn}, \texttt{step} and \texttt{body\_states()} shows an object starting above terrain, descending and stopping. No Rapier handle leaks into other crates.
+
+\textbf{Coding guide:} \url{https://rapier.rs/docs/user_guides/rust/getting_started/} and \url{https://docs.rs/rapier2d/0.36.1/rapier2d/}. \textbf{Video:} \href{https://www.youtube.com/watch?v=GwlZ5EPu8l0}{Rapier Physics Engine Showcase} (conceptual; demonstrates Bevy integration).
+
+\chapter{Dev 3: Botonovoin --- importer and editor UI}
+\enlargethispage{4\baselineskip}
+\section{Own these files}
+\texttt{crates/engine\_assets/}, the collision importer, and the UI in \texttt{crates/engine\_app/}.
+
+\section{Done}
+\begin{itemize}
+\item A native \texttt{eframe} window with a viewport that draws sand and stone.
+\item Mouse brushes for sand and stone; Play/Pause and Reset buttons.
+\item First collision-importer stage: load an image, optionally resize it, and threshold it into a \texttt{BinaryMask}.
+\end{itemize}
+
+\section{Importer tasks}
+\begin{enumerate}
+\item Agree where the collision importer lives (see Chapter 1) and how it feeds \texttt{ImportedObject}.
+\item Implement \texttt{import\_object}: decode three PNG files to RGBA8 and check that their dimensions match.
+\item Action mask: alpha zero means empty. For alpha 255, compare exact RGB against the global palette and report unknown colors with coordinates. For alpha 1--254, provisionally reject as ambiguous.
+\item Collision mask: the contract default accepts only opaque \texttt{(0,0,0)} and \texttt{(255,255,255)}. If thresholding replaces this rule, update the contract and define how alpha is treated.
+\item Keep collision occupancy independent from material occupancy.
+\item Unit-test a small generated image and one unknown-color failure.
+\item After that, finish contour extraction and triangulation if the physics adapter needs more than rectangles.
+\end{enumerate}
+
+\section{Editor UI tasks}
+\begin{enumerate}
+\item Build the Unity-style inspector against the editor backend, using \texttt{Inspectable::fields()}. Target: 6 December 2026; latest: 8 December 2026.
+\item Add Import/Place. A sample fixture from known test asset paths is enough while a file picker is deferred.
+\item Render \texttt{PhysicsWorld::body\_states()} alongside world cells.
+\item Queue \texttt{SceneCommand} values and run a fixed-step simulation with elapsed-time accumulation.
+\item Fix the formatting differences and unused-code errors so that Clippy passes.
+\end{enumerate}
+\textbf{Exit condition:} the editor uses imported asset data and physics snapshots from the other crates without unsafe shared mutation.
+
+\textbf{References:} \url{https://docs.rs/image/0.25.10/image/} and \url{https://docs.rs/eframe/0.36.2/eframe/}. \texttt{eframe::App} uses \texttt{fn ui(...)}; older videos may show \texttt{fn update(...)}.
+
+\chapter{Remaining work and acceptance}
+\section{Suggested order}
+The 15 October four-week schedule has ended. A new demo date has not been set in this document. The inspector UI dates in Chapter 8 are the only dated targets here.
+
+\begin{tabularx}{\linewidth}{@{}p{34mm}Y@{}}\toprule
+Gate & Deliverable (must be visible or testable)\\\midrule
+1. Clean base & Formatting and Clippy pass. Gravity and the physics test follow +Y down. The importer location is agreed.\\
+2. Working parts & \texttt{spawn} produces a falling body with an updated transform; \texttt{import\_object} returns a validated \texttt{ImportedObject}; the editor backend is connected.\\
+3. P0 integration & An imported crate appears in the scene, falls, stops on terrain and renders while sand runs nearby.\\
+4. Stabilization & Fixed-step loop, repeatable demo, tests, screenshots, Linux and Windows smoke checks.\\
+\bottomrule\end{tabularx}
+The inspector UI can be built alongside gates 1 and 2.
+
+\section{Acceptance checklist}
+\begin{tabularx}{\linewidth}{@{}Yp{19mm}p{52mm}@{}}\toprule
+Criterion & Status & Evidence or gap\\\midrule
+\texttt{cargo check --workspace} passes on at least one platform & Met & Passes on macOS\\
+Importer validates both masks and reports invalid inputs & Not met & \texttt{import\_object} is a placeholder\\
+A cell travels across a chunk edge without duplication & Met & Core tests\\
+A rigid object falls, rotates under angular motion, and collides with terrain & Partial & Falling and collision tested with raw Rapier only; rotation not tested\\
+Editor renders world cells and the object, with Play/Pause/Reset & Partial & Cells and buttons exist; no object rendering\\
+The demo uses one executable & Not met & One app exists, but there is no integrated demo\\
+Remaining limitations are documented & Met & This document\\
+\bottomrule\end{tabularx}
+
+\section{Git workflow}
+\begin{lstlisting}
+# From a team member's clone:
+git switch main && git pull
+git switch -c feature/physics-spawn   # example branch
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+git add crates/engine_physics
+git commit -m "Create Rapier bodies in spawn"
+git push -u origin feature/physics-spawn
+\end{lstlisting}
+Open a pull request for review. Never push unfinished cross-crate API changes directly to \texttt{main}. Changes to \texttt{engine\_core} public types need a brief joint review. Merge an integrated build often rather than at the end.
+
+\chapter{References and tutorial index}
+\begin{itemize}
+\item \textbf{Rust fundamentals:} \url{https://doc.rust-lang.org/book/} (chapters 3--6, 8 and 10 first); \url{https://learn.letsgetrusty.com/}.
+\item \textbf{Ownership and borrowing exercises:} \href{https://learn.letsgetrusty.com/beginner/ownership.html}{ownership}, \href{https://learn.letsgetrusty.com/beginner/borrowing.html}{borrowing}.
+\item \textbf{Cargo workspaces (video):} \url{https://www.youtube.com/watch?v=70_9IIsQfjs}.
+\item \textbf{Cargo workspaces (documentation):} \url{https://doc.rust-lang.org/cargo/reference/workspaces.html}.
+\item \textbf{Falling-sand update rules (video):} \url{https://www.youtube.com/watch?v=L4u7Zy_b868}.
+\item \textbf{Rapier conceptual overview (video):} \url{https://www.youtube.com/watch?v=GwlZ5EPu8l0}.
+\item \textbf{Rapier Rust guide:} \url{https://rapier.rs/docs/user_guides/rust/getting_started/}.
+\item \textbf{egui/eframe tutorial (video):} \url{https://www.youtube.com/watch?v=NtUkr_z7l84}.
+\item \textbf{egui 2026 starter (video):} \url{https://www.youtube.com/watch?v=Ac7prbEj9Ck}.
+\item \textbf{image crate documentation:} \url{https://docs.rs/image/0.25.10/image/}.
+\end{itemize}
+\textbf{Source note:} statements about the code and dependency versions come from the repository at commit \texttt{19a5289}. External links are carried over from the 15 October 2026 draft and were not rechecked.
+
+\end{document}
