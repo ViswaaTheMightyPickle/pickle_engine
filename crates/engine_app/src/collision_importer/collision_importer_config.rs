@@ -1,13 +1,7 @@
-
 #[derive(Debug, Clone, Copy)]
 pub enum ResolutionMode {
-    Dimensions {
-        width: u16,
-        height: u16,
-    },
-    Scale {
-        scale: f32,
-    },
+    Dimensions { width: u16, height: u16 },
+    Scale { scale: f32 },
 }
 
 #[derive(Debug, Clone, Copy)]
