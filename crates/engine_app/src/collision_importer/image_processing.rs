@@ -1,7 +1,8 @@
-use std::path::Path;
+use crate::collision_importer::collision_importer_config::{
+    CollisionImporterConfig, ResolutionMode,
+};
 use image::imageops::FilterType;
-use crate::collision_importer::collision_importer_config::{CollisionImporterConfig, ResolutionMode};
-
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct BinaryMask {
@@ -9,7 +10,6 @@ pub struct BinaryMask {
     pub height: u16,
     pub pixels: Vec<bool>,
 }
-
 
 impl BinaryMask {
     // Binary collision 2d array for the image
@@ -25,9 +25,7 @@ impl BinaryMask {
     pub fn index(&self, x: u16, y: u16) -> usize {
         (y as usize) * (self.width as usize) + (x as usize)
     }
-    
 }
-
 
 pub enum ImageProcessingError {
     Image(image::ImageError),
@@ -49,12 +47,10 @@ fn calculate_dimensions(
     original_height: u32,
     mode: ResolutionMode,
 ) -> Result<(u32, u32), ImageProcessingError> {
-    let (width,height) = match mode {
-        ResolutionMode::Dimensions {width, height} => {
-            (width as u32, height as u32)
-        }
+    let (width, height) = match mode {
+        ResolutionMode::Dimensions { width, height } => (width as u32, height as u32),
 
-        ResolutionMode::Scale {scale} => {
+        ResolutionMode::Scale { scale } => {
             if !scale.is_finite() || scale <= 0.0 {
                 return Err(ImageProcessingError::InvalidScale);
             }
@@ -81,7 +77,6 @@ fn calculate_dimensions(
     Ok((width, height))
 }
 
-
 // Load, resize and convert an image into a binary collision mask
 pub fn load_collision_mask(
     path: impl AsRef<Path>,
@@ -100,13 +95,9 @@ pub fn load_collision_mask(
     let original_width = grayscale.width();
     let original_height = grayscale.height();
 
-
     //Calculate output dimensions
-    let (width, height) = calculate_dimensions(
-        original_width,
-        original_height,
-        config.resolution_mode,
-    )?;
+    let (width, height) =
+        calculate_dimensions(original_width, original_height, config.resolution_mode)?;
 
     if width > u16::MAX as u32 || height > u16::MAX as u32 {
         return Err(ImageProcessingError::DimensionsTooLarge);
@@ -120,12 +111,7 @@ pub fn load_collision_mask(
     };
 
     //Resize image
-    let resized = image::imageops::resize(
-        &grayscale,
-        width,
-        height,
-        filter,
-    );
+    let resized = image::imageops::resize(&grayscale, width, height, filter);
 
     //Convert grayscale into mesh
     let pixels = resized
@@ -141,5 +127,5 @@ pub fn load_collision_mask(
         width: width as u16,
         height: height as u16,
         pixels,
-    })    
+    })
 }
